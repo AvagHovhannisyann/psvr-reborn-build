@@ -88,12 +88,13 @@ jobs:
         run: |
           set -eux
           make ARCH=$ARCH CROSS_COMPILE=$CROSS_COMPILE "$DEFCONFIG"
-          # ARM_UNWIND_USER is a Marvell debug-only userspace unwinder (default y, selected by nothing).
-          # Its file arch/arm/kernel/unwind_user.c triggers a GCC 4.9.4 internal compiler error and is
-          # not needed to boot. Disable it; keep standard ARM_UNWIND for kernel backtraces.
-          ./scripts/config --file .config --disable ARM_UNWIND_USER
+          # Disable two coupled Sony/Marvell DEBUG-ONLY features (not needed to boot):
+          #  - ARM_UNWIND_USER: its arch/arm/kernel/unwind_user.c triggers a GCC 4.9.4 internal compiler error.
+          #  - SNSC_EM (Sony Exception Monitor): its tools/em/arm/exception-arm.c uses the (now-disabled)
+          #    userspace-backtrace API, so it must go too. Keep standard ARM_UNWIND for kernel backtraces.
+          ./scripts/config --file .config --disable ARM_UNWIND_USER --disable SNSC_EM
           make ARCH=$ARCH CROSS_COMPILE=$CROSS_COMPILE olddefconfig
-          echo "ARM_UNWIND settings after tweak:"; grep -E 'CONFIG_ARM_UNWIND' .config || true
+          echo "after tweak:"; grep -E 'CONFIG_ARM_UNWIND|CONFIG_SNSC_EM' .config || true
           cp .config ../config.used
 
       # HOSTCFLAGS=-fcommon fixes 'multiple definition of yylloc' in scripts/dtc with host GCC >= 10.
