@@ -102,8 +102,13 @@ jobs:
         working-directory: kernel
         continue-on-error: true
         run: |
-          set -euxo pipefail
+          set -uxo pipefail
+          # fast parallel build; if it fails, re-run SERIALLY so the error is the clean final output
           make -j"$(nproc)" ARCH=$ARCH CROSS_COMPILE=$CROSS_COMPILE HOSTCFLAGS=-fcommon zImage 2>&1 | tee ../kernel-build.log
+          if [ ! -f arch/arm/boot/zImage ]; then
+            echo "=== parallel build failed; re-running serially for a clean error ===" | tee -a ../kernel-build.log
+            make -j1 ARCH=$ARCH CROSS_COMPILE=$CROSS_COMPILE HOSTCFLAGS=-fcommon zImage 2>&1 | tee ../kernel-build.log
+          fi
 
       - name: Build minimal BusyBox initramfs (best-effort)
         continue-on-error: true
@@ -167,8 +172,10 @@ jobs:
             echo ""
             echo "### DTB build log (tail)"
             echo '```'; tail -n 40 dtb-build.log 2>/dev/null || echo "(no dtb log)"; echo '```'
+            echo "### zImage build ERROR lines (grep)"
+            echo '```'; grep -n -iE 'error:|Error [0-9]+|undefined reference|No such file|cannot find|\*\*\*' kernel-build.log 2>/dev/null | tail -n 30 || echo "(no matches)"; echo '```'
             echo "### zImage build log (tail)"
-            echo '```'; tail -n 80 kernel-build.log 2>/dev/null || echo "(no zImage log)"; echo '```'
+            echo '```'; tail -n 40 kernel-build.log 2>/dev/null || echo "(no zImage log)"; echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           # honest exit status: succeed only if at least one real binary exists
           if [ -f "$DTBF" ] || [ -f "$ZIMG" ]; then exit 0; else exit 1; fi
