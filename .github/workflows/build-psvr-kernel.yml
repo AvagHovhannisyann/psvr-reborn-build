@@ -7,7 +7,7 @@
 # Artifacts (zImage, .dtb, initramfs, logs, .config) appear on the run page for download.
 #
 # Target: Linux 3.10.46 vendor tree (fail0verflow/sony-psvr-linux), board berlin2q4k-morpheus_release.
-# Toolchain: Linaro GCC 4.9 2014.09 arm-linux-gnueabihf (a 2014 kernel needs a period compiler).
+# Toolchain: kernel.org crosstool GCC 4.9.4 (x86_64 host, nolibc, arm-linux-gnueabi).
 
 name: build-psvr-kernel
 
@@ -35,8 +35,11 @@ jobs:
     runs-on: ubuntu-latest
     env:
       ARCH: arm
-      CROSS_COMPILE: arm-linux-gnueabihf-
-      TOOLCHAIN_URL: "https://releases.linaro.org/archive/14.09/components/toolchain/binaries/gcc-linaro-arm-linux-gnueabihf-4.9-2014.09_linux.tar.xz"
+      # kernel.org crosstool is a NATIVE x86_64 host GCC (no 32-bit host libs needed) and "nolibc"
+      # (ideal for kernel builds). The Linaro _linux 2014.09 build is a 32-bit host binary that will
+      # not execute on modern 64-bit-only runners — that was the 7s failure.
+      CROSS_COMPILE: arm-linux-gnueabi-
+      TOOLCHAIN_URL: "https://mirrors.edge.kernel.org/pub/tools/crosstool/files/bin/x86_64/4.9.4/x86_64-gcc-4.9.4-nolibc-arm-linux-gnueabi.tar.xz"
       KREPO: ${{ github.event.inputs.kernel_repo || 'https://github.com/fail0verflow/sony-psvr-linux.git' }}
       DEFCONFIG: ${{ github.event.inputs.defconfig || 'berlin2q_morpheus_release_defconfig' }}
       DTB: ${{ github.event.inputs.dtb || 'berlin2q4k-morpheus_release.dtb' }}
@@ -48,18 +51,19 @@ jobs:
           free -h
           nproc
 
-      - name: Fetch Linaro 4.9 (2014.09) ARM toolchain
+      - name: Fetch kernel.org crosstool (x86_64 host, gcc 4.9.4, arm-linux-gnueabi)
         run: |
           set -eux
           mkdir -p "$HOME/tc"
-          for i in 1 2 3; do
-            curl -fL --retry 3 -o /tmp/tc.tar.xz "$TOOLCHAIN_URL" && break || sleep 10
-          done
-          tar -xf /tmp/tc.tar.xz -C "$HOME/tc" --strip-components=1
-          echo "$HOME/tc/bin" >> "$GITHUB_PATH"
+          curl -fL --retry 5 --retry-delay 5 -o /tmp/tc.tar.xz "$TOOLCHAIN_URL"
+          tar -xf /tmp/tc.tar.xz -C "$HOME/tc"
+          # locate the compiler's bin dir regardless of the archive's internal layout
+          TCGCC="$(find "$HOME/tc" -type f -name 'arm-linux-gnueabi-gcc' | head -1)"
+          test -n "$TCGCC"
+          dirname "$TCGCC" >> "$GITHUB_PATH"
 
       - name: Verify cross compiler
-        run: arm-linux-gnueabihf-gcc --version | head -1
+        run: arm-linux-gnueabi-gcc --version | head -1
 
       - name: Clone kernel source (on the runner; shallow)
         run: git clone --depth 1 "$KREPO" kernel
@@ -89,6 +93,9 @@ jobs:
         continue-on-error: true
         run: |
           set -eux
+          # NOTE: the kernel.org toolchain is "nolibc" (no C library) so a userspace BusyBox build is
+          # expected to fail here. The kernel + DTB are the priority; the rootfs will be built in a
+          # follow-up (separate userspace toolchain). This step is allowed to fail.
           curl -fL --retry 3 -o bb.tar.bz2 https://busybox.net/downloads/busybox-1.31.1.tar.bz2
           mkdir -p bb && tar -xf bb.tar.bz2 -C bb --strip-components=1
           cd bb
