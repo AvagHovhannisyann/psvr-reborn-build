@@ -1,0 +1,63 @@
+# Native userspace cross-compile + QEMU user-mode logic test.
+# Separate from build-psvr-kernel.yml (this uses a glibc armhf toolchain, not the kernel's nolibc one).
+# Proves the native C/C++ cross-compile -> ARMv7 binary -> run-under-emulation pipeline works, so
+# real hardware-facing code (once the graphics-feasibility research confirms the exact AMP/VPP ioctl
+# sequence) can be dropped in and tested for LOGIC correctness in CI before ever touching real hardware.
+# Runs entirely on a free GitHub-hosted runner. No personal machine is used or modified.
+
+name: build-native
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - ".github/workflows/build-native.yml"
+      - "native/**"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install armhf cross toolchain + QEMU user-mode emulation
+        run: |
+          set -eux
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-arm-linux-gnueabihf qemu-user-static qemu-user binfmt-support file
+
+      - name: Build native/ sources for ARMv7 (glibc, hard-float, static)
+        run: |
+          set -eux
+          mkdir -p out
+          shopt -s nullglob
+          files=(native/*.c)
+          if [ ${#files[@]} -eq 0 ]; then echo "no native/*.c sources found"; exit 1; fi
+          for src in "${files[@]}"; do
+            name="$(basename "$src" .c)"
+            arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -march=armv7-a -mfpu=neon -mfloat-abi=hard \
+              -static "$src" -o "out/$name"
+            echo "built out/$name"
+          done
+          file out/* || true
+
+      - name: Run each binary's logic under QEMU user-mode (no real hardware here)
+        run: |
+          set -eux
+          for bin in out/*; do
+            echo "=== running $bin under qemu-arm-static ==="
+            qemu-arm-static "$bin"
+          done
+
+      - name: Upload native binaries
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: psvr-native
+          path: out/
+          retention-days: 7
+          if-no-files-found: warn
