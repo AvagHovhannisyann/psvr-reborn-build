@@ -62,15 +62,23 @@ jobs:
           test -n "$TCGCC"
           dirname "$TCGCC" >> "$GITHUB_PATH"
 
-      - name: Verify cross compiler
-        run: arm-linux-gnueabi-gcc --version | head -1
-
       - name: Install host build deps (runner only)
         run: |
           set -eux
           sudo apt-get update -qq
           # lzop: CONFIG_KERNEL_LZO; bc: kernel/timeconst.bc; bison/flex: dtc/kconfig; libssl: sign tools
-          sudo apt-get install -y -qq lzop bc bison flex libssl-dev u-boot-tools
+          # libmpfr6/libmpc3/libgmp10: runtime libs for the crosstool GCC 4.9.4 cc1
+          sudo apt-get install -y -qq lzop bc bison flex libssl-dev u-boot-tools libmpfr6 libmpc3 libgmp10
+          # crosstool 4.9.4 cc1 was linked against libmpfr.so.4; modern Ubuntu ships .so.6 (compatible)
+          L=/usr/lib/x86_64-linux-gnu
+          [ -e $L/libmpfr.so.4 ] || sudo ln -s $L/libmpfr.so.6 $L/libmpfr.so.4
+
+      - name: Verify cross compiler (actually runs cc1)
+        run: |
+          set -eux
+          arm-linux-gnueabi-gcc --version | head -1
+          echo 'int main(void){return 0;}' > /tmp/t.c
+          arm-linux-gnueabi-gcc -c /tmp/t.c -o /tmp/t.o   # forces cc1 to load its libs
 
       - name: Clone kernel source (on the runner; shallow)
         run: git clone --depth 1 "$KREPO" kernel
