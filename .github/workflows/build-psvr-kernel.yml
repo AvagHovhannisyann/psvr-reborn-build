@@ -68,7 +68,9 @@ jobs:
           sudo apt-get update -qq
           # lzop: CONFIG_KERNEL_LZO; bc: kernel/timeconst.bc; bison/flex: dtc/kconfig; libssl: sign tools
           # libmpfr6/libmpc3/libgmp10: runtime libs for the crosstool GCC 4.9.4 cc1
-          sudo apt-get install -y -qq lzop bc bison flex libssl-dev u-boot-tools libmpfr6 libmpc3 libgmp10
+          sudo apt-get install -y -qq lzop bc bison flex libssl-dev u-boot-tools libmpfr6 libmpc3 libgmp10 cpio
+          # userspace cross toolchain (glibc) for building BusyBox; separate from the kernel's nolibc one
+          sudo apt-get install -y -qq gcc-arm-linux-gnueabihf
           # crosstool 4.9.4 cc1 was linked against libmpfr.so.4; modern Ubuntu ships .so.6 (compatible)
           L=/usr/lib/x86_64-linux-gnu
           [ -e $L/libmpfr.so.4 ] || sudo ln -s $L/libmpfr.so.6 $L/libmpfr.so.4
@@ -117,20 +119,21 @@ jobs:
             make -j1 ARCH=$ARCH CROSS_COMPILE=$CROSS_COMPILE HOSTCFLAGS=-fcommon zImage 2>&1 | tee ../kernel-build.log
           fi
 
-      - name: Build minimal BusyBox initramfs (best-effort)
+      - name: Build minimal BusyBox initramfs
         continue-on-error: true
         run: |
-          set -eux
-          # NOTE: the kernel.org toolchain is "nolibc" (no C library) so a userspace BusyBox build is
-          # expected to fail here. The kernel + DTB are the priority; the rootfs will be built in a
-          # follow-up (separate userspace toolchain). This step is allowed to fail.
-          curl -fL --retry 3 -o bb.tar.bz2 https://busybox.net/downloads/busybox-1.31.1.tar.bz2
+          set -euxo pipefail
+          UC=arm-linux-gnueabihf-   # userspace glibc toolchain (NOT the kernel's nolibc one)
+          curl -fL --retry 3 -o bb.tar.bz2 https://busybox.net/downloads/busybox-1.36.1.tar.bz2
           mkdir -p bb && tar -xf bb.tar.bz2 -C bb --strip-components=1
           cd bb
-          make ARCH=$ARCH CROSS_COMPILE=$CROSS_COMPILE defconfig
+          make ARCH=arm CROSS_COMPILE=$UC defconfig
+          # static link so the image needs no shared libc at runtime
           sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
-          make -j"$(nproc)" ARCH=$ARCH CROSS_COMPILE=$CROSS_COMPILE
-          make CONFIG_PREFIX=../rootfs install
+          # TC applet pulls old kernel headers that break on modern hosts; not needed
+          sed -i 's/^CONFIG_TC=y/# CONFIG_TC is not set/' .config || true
+          make -j"$(nproc)" ARCH=arm CROSS_COMPILE=$UC
+          make ARCH=arm CROSS_COMPILE=$UC CONFIG_PREFIX=../rootfs install
           cd ../rootfs
           mkdir -p proc sys dev etc
           cat > init <<'EOF'
@@ -143,6 +146,7 @@ jobs:
           EOF
           chmod +x init
           find . | cpio -o -H newc 2>/dev/null | gzip > ../initramfs.cpio.gz
+          ls -la ../initramfs.cpio.gz
 
       - name: Collect outputs
         if: always()
@@ -176,6 +180,7 @@ jobs:
             echo "## PSVR build report"
             if [ -f "$DTBF" ]; then echo "- DTB: BUILT ($(stat -c%s "$DTBF") bytes)"; else echo "- DTB: MISSING"; fi
             if [ -f "$ZIMG" ]; then echo "- zImage: BUILT ($(stat -c%s "$ZIMG") bytes)"; else echo "- zImage: MISSING"; fi
+            if [ -f initramfs.cpio.gz ]; then echo "- initramfs: BUILT ($(stat -c%s initramfs.cpio.gz) bytes)"; else echo "- initramfs: MISSING"; fi
             echo ""
             echo "### DTB build log (tail)"
             echo '```'; tail -n 40 dtb-build.log 2>/dev/null || echo "(no dtb log)"; echo '```'
