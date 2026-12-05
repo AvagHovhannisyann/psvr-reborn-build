@@ -1,0 +1,131 @@
+# PSVR (Marvell BG2Q4K / 88DE3214) kernel + minimal rootfs — cloud cross-build.
+# Runs ENTIRELY on a free GitHub-hosted Ubuntu runner. Nothing is installed on any personal machine.
+# The runner clones the vendor source itself, so no large upload is needed from anywhere.
+#
+# Deploy: put this file at .github/workflows/build-psvr-kernel.yml in a PUBLIC GitHub repo
+# (public = free unlimited Actions minutes). Then run it from the Actions tab ("Run workflow").
+# Artifacts (zImage, .dtb, initramfs, logs, .config) appear on the run page for download.
+#
+# Target: Linux 3.10.46 vendor tree (fail0verflow/sony-psvr-linux), board berlin2q4k-morpheus_release.
+# Toolchain: Linaro GCC 4.9 2014.09 arm-linux-gnueabihf (a 2014 kernel needs a period compiler).
+
+name: build-psvr-kernel
+
+on:
+  push:
+    branches: [ main ]
+    paths: [ ".github/workflows/build-psvr-kernel.yml" ]
+  workflow_dispatch:
+    inputs:
+      kernel_repo:
+        description: "Kernel source git URL"
+        default: "https://github.com/fail0verflow/sony-psvr-linux.git"
+      defconfig:
+        description: "defconfig name"
+        default: "berlin2q_morpheus_release_defconfig"
+      dtb:
+        description: "device tree target"
+        default: "berlin2q4k-morpheus_release.dtb"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      ARCH: arm
+      CROSS_COMPILE: arm-linux-gnueabihf-
+      TOOLCHAIN_URL: "https://releases.linaro.org/archive/14.09/components/toolchain/binaries/gcc-linaro-arm-linux-gnueabihf-4.9-2014.09_linux.tar.xz"
+      KREPO: ${{ github.event.inputs.kernel_repo || 'https://github.com/fail0verflow/sony-psvr-linux.git' }}
+      DEFCONFIG: ${{ github.event.inputs.defconfig || 'berlin2q_morpheus_release_defconfig' }}
+      DTB: ${{ github.event.inputs.dtb || 'berlin2q4k-morpheus_release.dtb' }}
+    steps:
+      - name: Host info
+        run: |
+          uname -a
+          gcc --version | head -1
+          free -h
+          nproc
+
+      - name: Fetch Linaro 4.9 (2014.09) ARM toolchain
+        run: |
+          set -eux
+          mkdir -p "$HOME/tc"
+          for i in 1 2 3; do
+            curl -fL --retry 3 -o /tmp/tc.tar.xz "$TOOLCHAIN_URL" && break || sleep 10
+          done
+          tar -xf /tmp/tc.tar.xz -C "$HOME/tc" --strip-components=1
+          echo "$HOME/tc/bin" >> "$GITHUB_PATH"
+
+      - name: Verify cross compiler
+        run: arm-linux-gnueabihf-gcc --version | head -1
+
+      - name: Clone kernel source (on the runner; shallow)
+        run: git clone --depth 1 "$KREPO" kernel
+
+      - name: Configure (morpheus release defconfig)
+        working-directory: kernel
+        run: |
+          set -eux
+          make ARCH=$ARCH CROSS_COMPILE=$CROSS_COMPILE "$DEFCONFIG"
+          cp .config ../config.used
+
+      - name: Build device tree blob
+        working-directory: kernel
+        continue-on-error: true
+        run: |
+          set -eux
+          make ARCH=$ARCH CROSS_COMPILE=$CROSS_COMPILE "$DTB" 2>&1 | tee ../dtb-build.log
+
+      - name: Build zImage
+        working-directory: kernel
+        continue-on-error: true
+        run: |
+          set -eux
+          make -j"$(nproc)" ARCH=$ARCH CROSS_COMPILE=$CROSS_COMPILE zImage 2>&1 | tee ../kernel-build.log
+
+      - name: Build minimal BusyBox initramfs (best-effort)
+        continue-on-error: true
+        run: |
+          set -eux
+          curl -fL --retry 3 -o bb.tar.bz2 https://busybox.net/downloads/busybox-1.31.1.tar.bz2
+          mkdir -p bb && tar -xf bb.tar.bz2 -C bb --strip-components=1
+          cd bb
+          make ARCH=$ARCH CROSS_COMPILE=$CROSS_COMPILE defconfig
+          sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
+          make -j"$(nproc)" ARCH=$ARCH CROSS_COMPILE=$CROSS_COMPILE
+          make CONFIG_PREFIX=../rootfs install
+          cd ../rootfs
+          mkdir -p proc sys dev etc
+          cat > init <<'EOF'
+          #!/bin/sh
+          mount -t proc none /proc
+          mount -t sysfs none /sys
+          echo
+          echo "=== PSVR custom initramfs (BusyBox) on $(uname -r) ==="
+          exec /bin/sh
+          EOF
+          chmod +x init
+          find . | cpio -o -H newc 2>/dev/null | gzip > ../initramfs.cpio.gz
+
+      - name: Collect outputs
+        if: always()
+        run: |
+          set -eux
+          mkdir -p out
+          cp -v kernel/arch/arm/boot/zImage out/ 2>/dev/null || echo "no zImage (build likely failed; see kernel-build.log)"
+          cp -v kernel/arch/arm/boot/dts/$DTB out/ 2>/dev/null || echo "no dtb"
+          cp -v config.used out/ 2>/dev/null || true
+          cp -v initramfs.cpio.gz out/ 2>/dev/null || true
+          cp -v *.log out/ 2>/dev/null || true
+          ls -la out
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: psvr-build
+          path: out/
+          retention-days: 7
+          if-no-files-found: warn
