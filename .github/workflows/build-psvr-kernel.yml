@@ -88,6 +88,12 @@ jobs:
         run: |
           set -eux
           make ARCH=$ARCH CROSS_COMPILE=$CROSS_COMPILE "$DEFCONFIG"
+          # ARM_UNWIND_USER is a Marvell debug-only userspace unwinder (default y, selected by nothing).
+          # Its file arch/arm/kernel/unwind_user.c triggers a GCC 4.9.4 internal compiler error and is
+          # not needed to boot. Disable it; keep standard ARM_UNWIND for kernel backtraces.
+          ./scripts/config --file .config --disable ARM_UNWIND_USER
+          make ARCH=$ARCH CROSS_COMPILE=$CROSS_COMPILE olddefconfig
+          echo "ARM_UNWIND settings after tweak:"; grep -E 'CONFIG_ARM_UNWIND' .config || true
           cp .config ../config.used
 
       # HOSTCFLAGS=-fcommon fixes 'multiple definition of yylloc' in scripts/dtc with host GCC >= 10.
